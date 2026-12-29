@@ -1,0 +1,30 @@
+[workspace]
+members = [
+    "crates/pawn-core",
+    "crates/pawn-cli",
+    "crates/pawn-wasm",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["kongeskog"]
+repository = "https://github.com/kongeskog/pawn-rs"
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 4
+panic = "abort"
+
+[profile.release-fat]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
