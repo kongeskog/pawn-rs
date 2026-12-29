@@ -2,7 +2,7 @@ use pawn_core::{
     Engine, ExportOptions, GameState, PawnWeights, SearchConfig, SearchStrategy,
     TractDirectRunner,
     board::move_to_uci,
-    export_onnx, search_best_move,
+    export_onnx, search_best_move_with_value,
 };
 use serde::Serialize;
 use shakmaty::{Chess, Color, EnPassantMode, KnownOutcome, Position, fen::Fen, san::SanPlus};
@@ -40,28 +40,28 @@ fn game_from_moves_json(moves_json: &str) -> Result<GameState, JsValue> {
     Ok(game)
 }
 
-fn snapshot(
-    engine: &mut Engine<TractDirectRunner>,
+fn build_snapshot(
     game: &GameState,
+    mut white_win_prob: f32,
     played_move: Option<String>,
 ) -> Result<String, JsValue> {
-    let (_, stm_wp, _) = engine
-        .eval_single(&game.pos)
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let white_win_prob = if game.pos.turn() == Color::White {
-        stm_wp
-    } else {
-        1.0 - stm_wp
-    };
-
     let outcome = game.pos.outcome().known();
     let is_rep3 = game.is_repetition(3);
     let is_50 = game.pos.halfmoves() >= 100;
     let (over, result, reason) = if let Some(out) = outcome {
         let res = match out {
-            KnownOutcome::Decisive { winner: Color::White } => "1-0",
-            KnownOutcome::Decisive { winner: Color::Black } => "0-1",
-            KnownOutcome::Draw => "1/2-1/2",
+            KnownOutcome::Decisive { winner: Color::White } => {
+                white_win_prob = 1.0;
+                "1-0"
+            }
+            KnownOutcome::Decisive { winner: Color::Black } => {
+                white_win_prob = 0.0;
+                "0-1"
+            }
+            KnownOutcome::Draw => {
+                white_win_prob = 0.5;
+                "1/2-1/2"
+            }
         };
         let rsn = if game.pos.is_checkmate() {
             "checkmate"
@@ -72,8 +72,10 @@ fn snapshot(
         };
         (true, Some(res.to_string()), Some(rsn.to_string()))
     } else if is_rep3 {
+        white_win_prob = 0.5;
         (true, Some("1/2-1/2".to_string()), Some("threefold repetition".to_string()))
     } else if is_50 {
+        white_win_prob = 0.5;
         (true, Some("1/2-1/2".to_string()), Some("fifty-move rule".to_string()))
     } else {
         (false, None, None)
@@ -159,15 +161,34 @@ impl PawnWasm {
         .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Return full game state (FEN, legal moves, SAN, check/outcome, win probability) without making a move.
+    /// Return full game state (FEN, legal moves, SAN, check/outcome, win probability).
+    /// When `evaluate` is false, skips the neural net pass (useful for instant rendering of a human move).
     #[wasm_bindgen]
-    pub fn state_from_moves(&mut self, moves_json: &str) -> Result<String, JsValue> {
+    pub fn state_from_moves(
+        &mut self,
+        moves_json: &str,
+        evaluate: Option<bool>,
+        fallback_white_wp: Option<f32>,
+    ) -> Result<String, JsValue> {
         let game = game_from_moves_json(moves_json)?;
-        snapshot(&mut self.engine, &game, None)
+        let white_wp = if evaluate.unwrap_or(true) {
+            let (_, stm_wp, _) = self
+                .engine
+                .eval_single(&game.pos)
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            if game.pos.turn() == Color::White {
+                stm_wp
+            } else {
+                1.0 - stm_wp
+            }
+        } else {
+            fallback_white_wp.unwrap_or(0.5)
+        };
+        build_snapshot(&game, white_wp, None)
     }
 
-    /// Play Pawn's move from a UCI move list (`nodes <= 1`: searchless 1-pass; `nodes > 1`: PUCT MCTS)
-    /// and return the full updated `GameSnapshot` JSON.
+    /// Play Pawn's move from a UCI move list (`nodes <= 1`: single forward pass; `nodes > 1`: PUCT MCTS)
+    /// and return the full updated `GameSnapshot` JSON without running a redundant post-move pass.
     #[wasm_bindgen]
     pub fn play_move(
         &mut self,
@@ -180,12 +201,14 @@ impl PawnWasm {
             || game.is_repetition(3)
             || game.pos.halfmoves() >= 100;
         let mut played = None;
+        let mut white_wp = 0.5f32;
+
         if !is_over {
-            let mv = if nodes <= 1 {
+            let mover = game.pos.turn();
+            let res = if nodes <= 1 {
                 self.engine
                     .best_move(&game, 0.0, avoid_repetition)
                     .map_err(|e| JsValue::from_str(&e.to_string()))?
-                    .map(|(m, _)| m)
             } else {
                 let cfg = SearchConfig {
                     strategy: SearchStrategy::Mcts,
@@ -193,14 +216,19 @@ impl PawnWasm {
                     leaf_batch: 8.min(nodes),
                     ..Default::default()
                 };
-                search_best_move(&mut self.engine, &game, &cfg)
+                search_best_move_with_value(&mut self.engine, &game, &cfg)
                     .map_err(|e| JsValue::from_str(&e.to_string()))?
             };
-            if let Some(m) = mv {
+            if let Some((m, mover_wp)) = res {
+                white_wp = if mover == Color::White {
+                    mover_wp
+                } else {
+                    1.0 - mover_wp
+                };
                 played = Some(move_to_uci(&m));
                 game.push(m);
             }
         }
-        snapshot(&mut self.engine, &game, played)
+        build_snapshot(&game, white_wp, played)
     }
 }

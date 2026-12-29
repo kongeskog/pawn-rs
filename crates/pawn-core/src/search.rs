@@ -100,6 +100,15 @@ pub fn search_best_move<R: ModelRunner>(
     game: &GameState,
     cfg: &SearchConfig,
 ) -> Result<Option<Move>, RunnerError> {
+    Ok(search_best_move_with_value(engine, game, cfg)?.map(|(mv, _)| mv))
+}
+
+/// Same as [`search_best_move`], also returning the searching side's estimated win probability in `[0, 1]`.
+pub fn search_best_move_with_value<R: ModelRunner>(
+    engine: &mut Engine<R>,
+    game: &GameState,
+    cfg: &SearchConfig,
+) -> Result<Option<(Move, f32)>, RunnerError> {
     match cfg.strategy {
         SearchStrategy::Value1 => value1_single(engine, game, cfg),
         SearchStrategy::Mcts => mcts_single(engine, game, cfg),
@@ -146,7 +155,7 @@ fn value1_single<R: ModelRunner>(
     engine: &mut Engine<R>,
     game: &GameState,
     cfg: &SearchConfig,
-) -> Result<Option<Move>, RunnerError> {
+) -> Result<Option<(Move, f32)>, RunnerError> {
     let flip = game.pos.turn() == Color::Black;
     let legal: Vec<Move> = legal_moves_indexed(&game.pos, flip)
         .into_iter()
@@ -189,7 +198,8 @@ fn value1_single<R: ModelRunner>(
             best_i = i;
         }
     }
-    Ok(Some(legal[best_i]))
+    let wp = ((best_s + 1.0) * 0.5).clamp(0.0, 1.0) as f32;
+    Ok(Some((legal[best_i], wp)))
 }
 
 fn expand(arena: &mut Vec<Node>, node_idx: usize, pos: &Chess, logits: &[f32], flip: bool, cfg: &SearchConfig) {
@@ -272,7 +282,7 @@ fn mcts_single<R: ModelRunner>(
     engine: &mut Engine<R>,
     game: &GameState,
     cfg: &SearchConfig,
-) -> Result<Option<Move>, RunnerError> {
+) -> Result<Option<(Move, f32)>, RunnerError> {
     let mut arena = Vec::with_capacity(cfg.nodes * 32);
     arena.push(Node::new(1.0));
 
@@ -285,7 +295,7 @@ fn mcts_single<R: ModelRunner>(
         return Ok(None);
     }
     if arena[0].children.len() == 1 {
-        return Ok(Some(arena[0].moves[0]));
+        return Ok(Some((arena[0].moves[0], val[0] as f32)));
     }
 
     let target = cfg.nodes as u32;
@@ -376,5 +386,10 @@ fn mcts_single<R: ModelRunner>(
             best_k = k;
         }
     }
-    Ok(Some(root.moves[best_k]))
+    let wp = if best_n > 0 {
+        ((best_q + 1.0) * 0.5).clamp(0.0, 1.0) as f32
+    } else {
+        val[0] as f32
+    };
+    Ok(Some((root.moves[best_k], wp)))
 }

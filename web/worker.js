@@ -31,7 +31,7 @@ async function fetchWithProgress(url, onProgress) {
 }
 
 self.onmessage = async (ev) => {
-  const { id, type, moves, nodes, avoidRepetition } = ev.data;
+  const { id, type, moves, nodes, avoidRepetition, evaluate, fallbackWp } = ev.data;
   try {
     if (type === "init") {
       const t0 = performance.now();
@@ -49,7 +49,7 @@ self.onmessage = async (ev) => {
       const optMs = performance.now() - tOpt;
       const totalMs = performance.now() - t0;
 
-      const state = JSON.parse(pawn.state_from_moves("[]"));
+      const state = JSON.parse(pawn.state_from_moves("[]", true, 0.5));
       self.postMessage({ id, ok: true, state, optMs, totalMs });
       return;
     }
@@ -58,7 +58,13 @@ self.onmessage = async (ev) => {
 
     if (type === "state") {
       const t0 = performance.now();
-      const state = JSON.parse(pawn.state_from_moves(JSON.stringify(moves || [])));
+      const state = JSON.parse(
+        pawn.state_from_moves(
+          JSON.stringify(moves || []),
+          evaluate ?? true,
+          fallbackWp ?? 0.5
+        )
+      );
       const elapsedMs = performance.now() - t0;
       self.postMessage({ id, ok: true, state, elapsedMs });
     } else if (type === "play") {

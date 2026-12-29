@@ -665,7 +665,12 @@ async function makeUserMove(uci) {
   setButtonsEnabled(false);
   try {
     const nextMoves = [...S.moves, uci];
-    const r1 = await callWorker({ type: "state", moves: nextMoves });
+    const r1 = await callWorker({
+      type: "state",
+      moves: nextMoves,
+      evaluate: false,
+      fallbackWp: S.white_win_prob,
+    });
     S = r1.state;
     render();
     if (!S.over) {
