@@ -1,6 +1,6 @@
 use pawn_core::{
     Engine, ExportOptions, GameState, ModelRunner, PawnWeights, SearchConfig, SearchStrategy,
-    TractDirectRunner,
+    TractRunner,
     board::move_to_uci,
     export_onnx, search_best_move_with_value,
 };
@@ -113,15 +113,15 @@ fn build_snapshot(
 
 #[wasm_bindgen]
 pub struct PawnWasm {
-    engine: Engine<TractDirectRunner>,
+    engine: Engine<TractRunner>,
 }
 
 #[wasm_bindgen]
 impl PawnWasm {
-    /// Load a pre-exported ONNX model (dynamic batch "B" recommended, e.g. `pawn-1m-f16.onnx`).
+    /// Load a pre-exported ONNX model (auto-detects static `B=1` vs dynamic batch `"B"`).
     #[wasm_bindgen(constructor)]
     pub fn new(onnx_bytes: &[u8]) -> Result<PawnWasm, JsValue> {
-        let runner = TractDirectRunner::from_onnx_bytes(onnx_bytes, None, false)
+        let runner = TractRunner::from_onnx_bytes(onnx_bytes, None, false)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok(Self {
             engine: Engine::new(runner, 8),

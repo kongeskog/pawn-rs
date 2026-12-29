@@ -2,8 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use pawn_core::{
-    BlockPrecision, Engine, ExportOptions, GameState, ModelRunner, OrtTractRunner, PawnWeights,
-    SearchConfig, SearchEngine, SearchStrategy, TractDirectRunner,
+    BlockPrecision, Engine, ExportOptions, GameState, ModelRunner, PawnWeights, SearchConfig,
+    SearchEngine, SearchStrategy, TractRunner,
     board::{encode_position, move_to_uci},
     export_onnx,
 };
@@ -25,13 +25,22 @@ fn load_weights() -> PawnWeights {
 }
 
 #[test]
-fn test_ort_tract_and_tract_direct_match_reference() {
+fn test_tract_onnx_matches_reference() {
     let w = load_weights();
     assert_eq!(w.param_count(), 942_057);
 
-    let onnx = export_onnx(&w, ExportOptions::default());
-    let mut ort_runner = OrtTractRunner::from_onnx_bytes(&onnx, None, false).unwrap();
-    let mut direct_runner = TractDirectRunner::from_onnx_bytes(&onnx, None, false).unwrap();
+    let onnx_dyn = export_onnx(&w, ExportOptions::default());
+    let onnx_b1 = export_onnx(
+        &w,
+        ExportOptions {
+            batch_size: Some(1),
+            ..Default::default()
+        },
+    );
+    let mut dyn_runner = TractRunner::from_onnx_bytes(&onnx_dyn, None, false).unwrap();
+    let mut b1_runner = TractRunner::from_onnx_bytes(&onnx_b1, None, false).unwrap();
+    assert_eq!(dyn_runner.fixed_batch_size(), None);
+    assert_eq!(b1_runner.fixed_batch_size(), Some(1));
 
     let fens = [
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -45,24 +54,24 @@ fn test_ort_tract_and_tract_direct_match_reference() {
         let (ref_pol, ref_val_logit) = w.reference_forward_single(&enc.pieces, &enc.aux);
         let ref_wp = pawn_core::board::sigmoid(ref_val_logit);
 
-        let (ort_pol, ort_val) = ort_runner.run_batch(&enc.pieces, &enc.aux, 1).unwrap();
-        let (dir_pol, dir_val) = direct_runner.run_batch(&enc.pieces, &enc.aux, 1).unwrap();
+        let (dyn_pol, dyn_val) = dyn_runner.run_batch(&enc.pieces, &enc.aux, 1).unwrap();
+        let (b1_pol, b1_val) = b1_runner.run_batch(&enc.pieces, &enc.aux, 1).unwrap();
 
-        let max_ort = ort_pol
+        let max_dyn = dyn_pol
             .iter()
             .zip(ref_pol.iter())
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
-        let max_dir = dir_pol
+        let max_b1 = b1_pol
             .iter()
             .zip(ref_pol.iter())
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
 
-        assert!(max_ort < 1e-3, "ort-tract policy mismatch: {max_ort}");
-        assert!(max_dir < 1e-3, "tract-direct policy mismatch: {max_dir}");
-        assert!((ort_val[0] - ref_wp).abs() < 1e-4);
-        assert!((dir_val[0] - ref_wp).abs() < 1e-4);
+        assert!(max_dyn < 1e-3, "tract dynamic policy mismatch: {max_dyn}");
+        assert!(max_b1 < 1e-3, "tract static B=1 policy mismatch: {max_b1}");
+        assert!((dyn_val[0] - ref_wp).abs() < 1e-4);
+        assert!((b1_val[0] - ref_wp).abs() < 1e-4);
     }
 }
 
@@ -78,7 +87,7 @@ fn test_f16_storage_and_mcts_puzzle() {
     );
     assert!(onnx.len() < 2_100_000, "F16Storage ONNX should be ~2 MB");
 
-    let runner = OrtTractRunner::from_onnx_bytes(&onnx, None, false).unwrap();
+    let runner = TractRunner::from_onnx_bytes(&onnx, None, false).unwrap();
     let mut engine = Engine::new(runner, 1);
     let game = GameState::new();
     let (mv, wp) = engine.best_move(&game, 0.0, false).unwrap().unwrap();
@@ -86,7 +95,7 @@ fn test_f16_storage_and_mcts_puzzle() {
     assert!(wp > 0.5 && wp < 0.6);
 
     // Verify PUCT MCTS runs cleanly on a tactical puzzle position
-    let runner2 = OrtTractRunner::from_onnx_bytes(&onnx, None, false).unwrap();
+    let runner2 = TractRunner::from_onnx_bytes(&onnx, None, false).unwrap();
     let mut search = SearchEngine::new(
         runner2,
         SearchConfig {

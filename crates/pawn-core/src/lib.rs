@@ -11,8 +11,6 @@ pub use board::{EncodedBoard, GameState, encode_fen, encode_position, move_to_id
 pub use config::PawnConfig;
 pub use engine::Engine;
 pub use onnx_export::{BlockPrecision, ExportOptions, GeluMode, export_onnx};
-#[cfg(not(target_arch = "wasm32"))]
-pub use runner::OrtTractRunner;
-pub use runner::{ModelRunner, TractDirectRunner, init_ort_tract, set_intra_threads};
+pub use runner::{ModelRunner, TractRunner, set_intra_threads};
 pub use search::{SearchConfig, SearchEngine, SearchStrategy, search_best_move, search_best_move_with_value};
 pub use weights::PawnWeights;

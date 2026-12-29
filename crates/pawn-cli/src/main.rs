@@ -5,26 +5,20 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use pawn_core::{
-    BlockPrecision, Engine, ExportOptions, GameState, GeluMode, ModelRunner, OrtTractRunner,
-    PawnWeights, SearchConfig, SearchEngine, SearchStrategy, TractDirectRunner,
+    BlockPrecision, Engine, ExportOptions, GameState, GeluMode, ModelRunner, PawnWeights,
+    SearchConfig, SearchEngine, SearchStrategy, TractRunner,
     board::{encode_position, move_to_uci, parse_fen, parse_uci_move},
-    export_onnx, init_ort_tract, set_intra_threads,
+    export_onnx, search_best_move, set_intra_threads,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use shakmaty::{Chess, Color, KnownOutcome, Position};
 
 #[derive(Parser)]
-#[command(name = "pawn", about = "Pure-Rust Pawn chess transformer with ONNX/tract CPU inference")]
+#[command(name = "pawn", about = "Pure-Rust Pawn chess transformer with tract-onnx CPU inference")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum BackendArg {
-    OrtTract,
-    TractDirect,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -81,12 +75,12 @@ enum Cmd {
         #[arg(long)]
         no_gab_matmul_pool: bool,
     },
-    /// Verify numerical parity between pure-Rust reference forward pass and ONNX ort-tract/tract-direct
+    /// Verify numerical parity between pure-Rust reference forward pass and tract-onnx
     Verify {
         #[arg(default_value = "weights/pawn-1m")]
         checkpoint: String,
     },
-    /// Benchmark inference speed across ONNX graph variants, batch sizes, backends, and thread counts
+    /// Benchmark inference speed across ONNX graph variants, batch sizes, and thread counts
     Bench {
         #[arg(default_value = "weights/pawn-1m")]
         checkpoint: String,
@@ -116,9 +110,7 @@ enum Cmd {
         puzzles: PathBuf,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, value_enum, default_value_t = BackendArg::OrtTract)]
-        backend: BackendArg,
-        #[arg(long, default_value_t = 32)]
+        #[arg(long, default_value_t = 16)]
         batch: usize,
         #[arg(long, value_enum, default_value_t = PrecisionArg::F32)]
         precision: PrecisionArg,
@@ -127,7 +119,7 @@ enum Cmd {
         /// Number of MCTS nodes per move (1 = searchless)
         #[arg(long, default_value_t = 1)]
         nodes: usize,
-        /// Number of parallel worker threads (each with its own Session)
+        /// Number of parallel worker threads (each with its own tract plan)
         #[arg(long)]
         threads: Option<usize>,
     },
@@ -135,8 +127,6 @@ enum Cmd {
     Uci {
         #[arg(default_value = "weights/pawn-1m")]
         checkpoint: String,
-        #[arg(long, value_enum, default_value_t = BackendArg::OrtTract)]
-        backend: BackendArg,
         #[arg(long, default_value_t = 1)]
         nodes: usize,
         #[arg(long)]
@@ -148,8 +138,6 @@ enum Cmd {
         checkpoint: String,
         #[arg(long, default_value_t = 8000)]
         port: u16,
-        #[arg(long, value_enum, default_value_t = BackendArg::OrtTract)]
-        backend: BackendArg,
         #[arg(long, default_value_t = 1)]
         nodes: usize,
     },
@@ -166,48 +154,9 @@ fn load_weights(checkpoint: &str) -> PawnWeights {
         .unwrap_or_else(|e| panic!("failed to parse weights: {e}"))
 }
 
-enum AnyRunner {
-    Ort(OrtTractRunner),
-    Tract(TractDirectRunner),
-}
-
-impl ModelRunner for AnyRunner {
-    fn run_batch(
-        &mut self,
-        boards: &[i64],
-        aux: &[i64],
-        batch: usize,
-    ) -> Result<(Vec<f32>, Vec<f32>), pawn_core::runner::RunnerError> {
-        match self {
-            AnyRunner::Ort(r) => r.run_batch(boards, aux, batch),
-            AnyRunner::Tract(r) => r.run_batch(boards, aux, batch),
-        }
-    }
-    fn fixed_batch_size(&self) -> Option<usize> {
-        match self {
-            AnyRunner::Ort(r) => r.fixed_batch_size(),
-            AnyRunner::Tract(r) => r.fixed_batch_size(),
-        }
-    }
-    fn backend_name(&self) -> &'static str {
-        match self {
-            AnyRunner::Ort(r) => r.backend_name(),
-            AnyRunner::Tract(r) => r.backend_name(),
-        }
-    }
-}
-
-fn build_runner(backend: BackendArg, onnx_bytes: &[u8], fixed_batch: Option<usize>) -> AnyRunner {
-    match backend {
-        BackendArg::OrtTract => AnyRunner::Ort(
-            OrtTractRunner::from_onnx_bytes(onnx_bytes, fixed_batch, false)
-                .expect("failed to load ONNX with ort-tract"),
-        ),
-        BackendArg::TractDirect => AnyRunner::Tract(
-            TractDirectRunner::from_onnx_bytes(onnx_bytes, fixed_batch, false)
-                .expect("failed to load ONNX with tract-direct"),
-        ),
-    }
+fn build_runner(onnx_bytes: &[u8], fixed_batch: Option<usize>) -> TractRunner {
+    TractRunner::from_onnx_bytes(onnx_bytes, fixed_batch, false)
+        .expect("failed to load ONNX with tract-onnx")
 }
 
 fn cmd_verify(checkpoint: &str) {
@@ -272,11 +221,11 @@ fn cmd_verify(checkpoint: &str) {
 
     for &(name, opts) in configs {
         let onnx = export_onnx(&w, opts);
-        let ort_res = OrtTractRunner::from_onnx_bytes(&onnx, opts.batch_size, false);
-        let mut runner = match ort_res {
+        let runner_res = TractRunner::from_onnx_bytes(&onnx, opts.batch_size, false);
+        let mut runner = match runner_res {
             Ok(r) => r,
             Err(e) => {
-                println!("[{name:20}] FAILED TO LOAD in ort-tract: {e}");
+                println!("[{name:20}] FAILED TO LOAD in tract-onnx: {e}");
                 continue;
             }
         };
@@ -319,7 +268,6 @@ fn cmd_verify(checkpoint: &str) {
 
 fn bench_config(
     label: &str,
-    backend: BackendArg,
     w: &PawnWeights,
     opts: ExportOptions,
     batch: usize,
@@ -331,22 +279,11 @@ fn bench_config(
     let exp_ms = t_exp.elapsed().as_secs_f64() * 1e3;
 
     let t_load = Instant::now();
-    let mut runner = match backend {
-        BackendArg::OrtTract => match OrtTractRunner::from_onnx_bytes(&onnx, opts.batch_size, false) {
-            Ok(r) => AnyRunner::Ort(r),
-            Err(e) => {
-                println!("{label:38} | LOAD ERR: {e}");
-                return;
-            }
-        },
-        BackendArg::TractDirect => {
-            match TractDirectRunner::from_onnx_bytes(&onnx, opts.batch_size, false) {
-                Ok(r) => AnyRunner::Tract(r),
-                Err(e) => {
-                    println!("{label:38} | LOAD ERR: {e}");
-                    return;
-                }
-            }
+    let mut runner = match TractRunner::from_onnx_bytes(&onnx, opts.batch_size, false) {
+        Ok(r) => r,
+        Err(e) => {
+            println!("{label:38} | LOAD ERR: {e}");
+            return;
         }
     };
     let load_ms = t_load.elapsed().as_secs_f64() * 1e3;
@@ -511,11 +448,10 @@ fn cmd_bench(checkpoint: &str, iters: usize, warmup: usize) {
         block_precision: BlockPrecision::F32,
         value_sigmoid: false,
     };
-    let b1_cases: &[(&str, BackendArg, ExportOptions)] = &[
-        ("ort-tract | 0. baseline dyn", BackendArg::OrtTract, base),
+    let b1_cases: &[(&str, ExportOptions)] = &[
+        ("tract-onnx | 0. baseline dyn", base),
         (
-            "ort-tract | 1. +fold_weights",
-            BackendArg::OrtTract,
+            "tract-onnx | 1. +fold_weights",
             ExportOptions {
                 fold_weights: true,
                 gab_matmul_pool: true,
@@ -523,8 +459,7 @@ fn cmd_bench(checkpoint: &str, iters: usize, warmup: usize) {
             },
         ),
         (
-            "ort-tract | 2. +flat_qk_mul",
-            BackendArg::OrtTract,
+            "tract-onnx | 2. +flat_qk_mul",
             ExportOptions {
                 fold_weights: true,
                 gab_matmul_pool: true,
@@ -533,8 +468,7 @@ fn cmd_bench(checkpoint: &str, iters: usize, warmup: usize) {
             },
         ),
         (
-            "ort-tract | 3. +fuse_up_gemm",
-            BackendArg::OrtTract,
+            "tract-onnx | 3. +fuse_up_gemm",
             ExportOptions {
                 fold_weights: true,
                 gab_matmul_pool: true,
@@ -544,51 +478,39 @@ fn cmd_bench(checkpoint: &str, iters: usize, warmup: usize) {
             },
         ),
         (
-            "ort-tract | 4. +flat_2d_stream (ALL)",
-            BackendArg::OrtTract,
+            "tract-onnx | 4. +flat_2d_stream (ALL)",
             ExportOptions::default(),
         ),
         (
-            "ort-tract | 5. ALL + F16Storage (2MB)",
-            BackendArg::OrtTract,
+            "tract-onnx | 5. ALL + F16Storage (2MB)",
             ExportOptions {
                 block_precision: BlockPrecision::F16Storage,
                 ..ExportOptions::default()
             },
         ),
         (
-            "ort-tract | 6. ALL - gab_matmul_pool",
-            BackendArg::OrtTract,
+            "tract-onnx | 6. ALL static B=1",
             ExportOptions {
-                gab_matmul_pool: false,
+                batch_size: Some(1),
                 ..ExportOptions::default()
             },
         ),
-        (
-            "tract-direct | ALL f32",
-            BackendArg::TractDirect,
-            ExportOptions::default(),
-        ),
     ];
 
-    for &(label, backend, opts) in b1_cases {
-        bench_config(label, backend, &w, opts, 1, warmup, iters);
+    for &(label, opts) in b1_cases {
+        bench_config(label, &w, opts, 1, warmup, iters);
     }
 
     println!("{:-<120}", "");
-    println!("Intra-op multithreading (tract_linalg multithread-mm inside ort-tract!):");
+    println!("Intra-op multithreading (tract_linalg multithread-mm):");
     let best_opts = ExportOptions::default();
     for &t in &[1usize, 2, 4, 8] {
         set_intra_threads(t);
-        bench_config(&format!("ort-tract | B=1  intra={t}T"), BackendArg::OrtTract, &w, best_opts, 1, 10, iters);
+        bench_config(&format!("tract-onnx | B=1  intra={t}T"), &w, best_opts, 1, 10, iters);
     }
     for &t in &[1usize, 2, 4, 8] {
         set_intra_threads(t);
-        bench_config(&format!("ort-tract | B=8  intra={t}T"), BackendArg::OrtTract, &w, best_opts, 8, 5, (iters / 4).max(20));
-    }
-    for &t in &[1usize, 2, 4, 8] {
-        set_intra_threads(t);
-        bench_config(&format!("ort-tract | B=32 intra={t}T"), BackendArg::OrtTract, &w, best_opts, 32, 3, (iters / 8).max(15));
+        bench_config(&format!("tract-onnx | B=8  intra={t}T"), &w, best_opts, 8, 5, (iters / 4).max(20));
     }
     set_intra_threads(1);
 
@@ -596,11 +518,11 @@ fn cmd_bench(checkpoint: &str, iters: usize, warmup: usize) {
     println!("Batched throughput (single-threaded, ALL opt dyn f32):");
     for &b in &[1usize, 4, 8, 16, 32, 64] {
         let biters = (iters / 4).max(15);
-        bench_config("ort-tract | ALL opt dyn", BackendArg::OrtTract, &w, best_opts, b, 5, biters);
+        bench_config("tract-onnx | ALL opt dyn", &w, best_opts, b, 5, biters);
     }
 
     println!("{:-<120}", "");
-    // Multi-threaded throughput benchmark with per-thread ort-tract Session
+    // Multi-threaded throughput benchmark with per-thread TractRunner
     let n_threads = rayon::current_num_threads();
     for &(b, label) in &[(1usize, "B=1"), (8, "B=8"), (16, "B=16")] {
         let onnx = export_onnx(&w, best_opts);
@@ -614,9 +536,9 @@ fn cmd_bench(checkpoint: &str, iters: usize, warmup: usize) {
         }
 
         let runs_per_thread = (iters / 2).max(20);
-        let mut runners: Vec<OrtTractRunner> = (0..n_threads)
+        let mut runners: Vec<TractRunner> = (0..n_threads)
             .into_par_iter()
-            .map(|_| OrtTractRunner::from_onnx_bytes(&onnx, None, false).unwrap())
+            .map(|_| TractRunner::from_onnx_bytes(&onnx, None, false).unwrap())
             .collect();
         // warmup
         runners.par_iter_mut().for_each(|r| {
@@ -633,7 +555,7 @@ fn cmd_bench(checkpoint: &str, iters: usize, warmup: usize) {
         let elapsed = t0.elapsed().as_secs_f64();
         let total_pos = n_threads * runs_per_thread * b;
         println!(
-            "ort-tract | {n_threads} threads x {label:4}             | total={total_pos:6} pos in {elapsed:.3}s | {:9.1} pos/s",
+            "tract-onnx | {n_threads} threads x {label:4}            | total={total_pos:6} pos in {elapsed:.3}s | {:9.1} pos/s",
             total_pos as f64 / elapsed
         );
     }
@@ -673,7 +595,6 @@ fn cmd_puzzles(
     checkpoint: &str,
     puzzles_path: &PathBuf,
     limit: Option<usize>,
-    backend: BackendArg,
     batch: usize,
     precision: PrecisionArg,
     gelu: GeluArg,
@@ -712,7 +633,7 @@ fn cmd_puzzles(
     let solved_flags: Vec<(i32, bool)> = pool.install(|| {
         rows.par_chunks(chunk_size)
             .flat_map(|chunk| {
-                let runner = build_runner(backend, &onnx, None);
+                let runner = build_runner(&onnx, None);
                 if nodes <= 1 {
                     let mut engine = Engine::new(runner, batch_size);
                     let mut games: Vec<GameState> = chunk
@@ -821,16 +742,11 @@ fn cmd_puzzles(
     }
 }
 
-fn cmd_uci(checkpoint: &str, backend: BackendArg, nodes: usize, avoid_repetition: bool) {
+fn cmd_uci(checkpoint: &str, nodes: usize, avoid_repetition: bool) {
     let w = load_weights(checkpoint);
     let batch = if nodes > 1 { 8 } else { 1 };
-    let opts = ExportOptions {
-        batch_size: Some(batch),
-        ..Default::default()
-    };
-    let onnx = export_onnx(&w, opts);
-    let runner = build_runner(backend, &onnx, Some(batch));
-    let mut engine = Engine::new(runner, batch);
+    let onnx = export_onnx(&w, ExportOptions::default());
+    let mut engine = Engine::new(build_runner(&onnx, None), batch);
     let mut game = GameState::new();
 
     let stdin = io::stdin();
@@ -843,7 +759,7 @@ fn cmd_uci(checkpoint: &str, backend: BackendArg, nodes: usize, avoid_repetition
         }
         match parts[0] {
             "uci" => {
-                writeln!(stdout, "id name Pawn-RS (ort-tract)").unwrap();
+                writeln!(stdout, "id name Pawn-RS (tract-onnx)").unwrap();
                 writeln!(stdout, "id author d3xvn / pawn-rs").unwrap();
                 writeln!(stdout, "uciok").unwrap();
             }
@@ -884,16 +800,15 @@ fn cmd_uci(checkpoint: &str, backend: BackendArg, nodes: usize, avoid_repetition
                         .unwrap()
                         .map(|(m, _)| m)
                 } else {
-                    // Use SearchEngine borrowing logic via single-position MCTS
-                    let mut search = SearchEngine::new(
-                        build_runner(backend, &onnx, Some(batch)),
-                        SearchConfig {
+                    search_best_move(
+                        &mut engine,
+                        &game,
+                        &SearchConfig {
                             nodes,
                             ..Default::default()
                         },
-                        batch,
-                    );
-                    search.best_move(&game).unwrap()
+                    )
+                    .unwrap()
                 };
                 match best {
                     Some(mv) => writeln!(stdout, "bestmove {}", move_to_uci(&mv)).unwrap(),
@@ -927,7 +842,7 @@ struct ApiState {
     white_win_prob: f32,
 }
 
-fn game_to_api_state(game: &GameState, engine: &mut Engine<AnyRunner>) -> ApiState {
+fn game_to_api_state(game: &GameState, engine: &mut Engine<TractRunner>) -> ApiState {
     let (_, wp, _) = engine.eval_single(&game.pos).unwrap();
     let white_wp = if game.pos.turn() == Color::White {
         wp
@@ -987,26 +902,12 @@ fn game_to_api_state(game: &GameState, engine: &mut Engine<AnyRunner>) -> ApiSta
     }
 }
 
-fn cmd_serve(checkpoint: &str, port: u16, backend: BackendArg, nodes: usize) {
+fn cmd_serve(checkpoint: &str, port: u16, nodes: usize) {
     let w = load_weights(checkpoint);
     let params = w.param_count();
     let batch = if nodes > 1 { 8 } else { 1 };
-    let opts = ExportOptions {
-        batch_size: Some(batch),
-        ..Default::default()
-    };
-    let onnx = export_onnx(&w, opts);
-    let mut engine = Engine::new(build_runner(backend, &onnx, Some(batch)), batch);
-    let mut search = (nodes > 1).then(|| {
-        SearchEngine::new(
-            build_runner(backend, &onnx, Some(batch)),
-            SearchConfig {
-                nodes,
-                ..Default::default()
-            },
-            batch,
-        )
-    });
+    let onnx = export_onnx(&w, ExportOptions::default());
+    let mut engine = Engine::new(build_runner(&onnx, None), batch);
     let page = fs::read("assets/demo.html").expect("missing assets/demo.html");
     let info_json = serde_json::json!({
         "name": format!("pawn-rs ({}, nodes={nodes})", engine.runner.backend_name()),
@@ -1052,8 +953,16 @@ fn cmd_serve(checkpoint: &str, port: u16, backend: BackendArg, nodes: usize) {
                     continue;
                 }
                 if url == "/api/play" && game.pos.outcome().known().is_none() && !game.is_repetition(3) {
-                    let mv = if let Some(s) = &mut search {
-                        s.best_move(&game).unwrap()
+                    let mv = if nodes > 1 {
+                        search_best_move(
+                            &mut engine,
+                            &game,
+                            &SearchConfig {
+                                nodes,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap()
                     } else {
                         engine.best_move(&game, 0.0, true).unwrap().map(|(m, _)| m)
                     };
@@ -1075,7 +984,6 @@ fn cmd_serve(checkpoint: &str, port: u16, backend: BackendArg, nodes: usize) {
 }
 
 fn main() {
-    init_ort_tract();
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Export {
@@ -1127,24 +1035,21 @@ fn main() {
             checkpoint,
             puzzles,
             limit,
-            backend,
             batch,
             precision,
             gelu,
             nodes,
             threads,
-        } => cmd_puzzles(&checkpoint, &puzzles, limit, backend, batch, precision, gelu, nodes, threads),
+        } => cmd_puzzles(&checkpoint, &puzzles, limit, batch, precision, gelu, nodes, threads),
         Cmd::Uci {
             checkpoint,
-            backend,
             nodes,
             avoid_repetition,
-        } => cmd_uci(&checkpoint, backend, nodes, avoid_repetition),
+        } => cmd_uci(&checkpoint, nodes, avoid_repetition),
         Cmd::Serve {
             checkpoint,
             port,
-            backend,
             nodes,
-        } => cmd_serve(&checkpoint, port, backend, nodes),
+        } => cmd_serve(&checkpoint, port, nodes),
     }
 }
