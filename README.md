@@ -2,6 +2,8 @@
 
 A pure-Rust rewrite of [d3xvn/pawn](https://github.com/d3xvn/pawn) (a 0.94M-parameter searchless chess transformer) with ONNX CPU inference powered by [`ort`](https://ort.pyke.io/) + [`ort-tract`](https://ort.pyke.io/backends/tract) on native and `tract-onnx` directly on `wasm32-unknown-unknown`.
 
+**[Play Pawn-RS in your browser (WebAssembly SIMD128)](https://kongeskog.github.io/pawn-rs/)** — runs 100% locally in a Web Worker (~8 ms/move searchless, optional 16/64/256-node MCTS).
+
 Zero Python, zero PyTorch, zero C/C++ ONNX Runtime binaries.
 
 ## Workspace Layout

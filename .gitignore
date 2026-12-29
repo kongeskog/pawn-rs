@@ -1,6 +1,8 @@
 /target
 /pkg-node
 /pkg-web
+/web/pkg
+/web/weights
 /data
 /weights/pawn-1m-f32.onnx
 *.profraw

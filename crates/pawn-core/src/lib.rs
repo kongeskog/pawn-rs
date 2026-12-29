@@ -14,5 +14,5 @@ pub use onnx_export::{BlockPrecision, ExportOptions, GeluMode, export_onnx};
 #[cfg(not(target_arch = "wasm32"))]
 pub use runner::OrtTractRunner;
 pub use runner::{ModelRunner, TractDirectRunner, init_ort_tract, set_intra_threads};
-pub use search::{SearchConfig, SearchEngine, SearchStrategy};
+pub use search::{SearchConfig, SearchEngine, SearchStrategy, search_best_move};
 pub use weights::PawnWeights;
