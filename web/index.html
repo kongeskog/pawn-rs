@@ -541,6 +541,16 @@ function clearDragVisuals() {
   document.body.classList.remove("is-dragging");
 }
 
+let suppressContextUntil = 0;
+
+function cancelDrag() {
+  const hadState = Boolean(drag || sel);
+  clearDragVisuals();
+  drag = null;
+  sel = null;
+  if (hadState) render();
+}
+
 function updateGhostPos(clientX, clientY) {
   if (!drag || !drag.ghost) return;
   const half = drag.size / 2;
@@ -548,6 +558,12 @@ function updateGhostPos(clientX, clientY) {
 }
 
 function onSquarePointerDown(e, name, p) {
+  if (e.button === 2) {
+    e.preventDefault();
+    suppressContextUntil = performance.now() + 250;
+    cancelDrag();
+    return;
+  }
   if (e.button !== undefined && e.button !== 0) return;
   if (busy || !S || S.over || S.turn !== me) return;
 
@@ -591,6 +607,32 @@ function onSquarePointerDown(e, name, p) {
     hoverEl: null,
   };
 }
+
+// Right-click anywhere while dragging (or on the board) cancels the move cleanly (chess.com style)
+window.addEventListener("pointerdown", (e) => {
+  if (e.button === 2 && (drag || sel)) {
+    e.preventDefault();
+    suppressContextUntil = performance.now() + 250;
+    cancelDrag();
+  }
+}, true);
+
+window.addEventListener("contextmenu", (e) => {
+  if (drag || performance.now() < suppressContextUntil || e.target?.closest?.("#board")) {
+    e.preventDefault();
+    cancelDrag();
+  }
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && (drag || sel)) {
+    cancelDrag();
+  }
+});
+
+window.addEventListener("blur", () => {
+  if (drag) cancelDrag();
+});
 
 window.addEventListener("pointermove", (e) => {
   if (!drag || e.pointerId !== drag.pointerId) return;
