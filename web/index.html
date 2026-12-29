@@ -59,7 +59,7 @@
     grid-template-columns: repeat(8, var(--sq-size));
     grid-template-rows: repeat(8, var(--sq-size));
     user-select: none;
-    touch-action: manipulation;
+    touch-action: none;
   }
   #overlay {
     position: absolute;
@@ -135,6 +135,34 @@
     height: 86%;
     background: none;
     border: 5px solid rgba(0, 0, 0, 0.24);
+  }
+  .sq.dragging-src svg.piece {
+    opacity: 0.22;
+  }
+  .sq.drop-hover {
+    box-shadow: inset 0 0 0 3px rgba(246, 246, 105, 0.92);
+  }
+  .sq.can-drag {
+    cursor: grab;
+  }
+  .drag-ghost {
+    position: fixed;
+    left: 0;
+    top: 0;
+    pointer-events: none;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    will-change: transform;
+  }
+  .drag-ghost svg.piece {
+    width: 92%;
+    height: 92%;
+    filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.55));
+  }
+  body.is-dragging, body.is-dragging * {
+    cursor: grabbing !important;
   }
   .coord {
     position: absolute;
@@ -391,6 +419,7 @@ let orient = "w";
 let sel = null;
 let busy = true;
 let reqId = 0;
+let drag = null;
 const pending = new Map();
 
 const worker = new Worker("./worker.js", { type: "module" });
@@ -459,14 +488,17 @@ function render(lastTelemetry) {
 
     const d = document.createElement("div");
     d.className = "sq " + ((f + r) % 2 ? "light" : "dark");
+    d.dataset.sq = name;
     if (last && (name === last.slice(0, 2) || name === last.slice(2, 4))) d.classList.add("last");
     if (name === sel) d.classList.add("sel");
     if (targets.includes(name)) d.classList.add("target", ...(p ? ["occ"] : []));
     if (S.check && p && p.toLowerCase() === "k" && (p === "K") === (S.turn === "w")) d.classList.add("check");
+    const isMine = p && !busy && !S.over && S.turn === me && ((p === p.toUpperCase()) === (me === "w"));
+    if (isMine) d.classList.add("can-drag");
     if (p) d.innerHTML = SVG_PIECES[p];
     if (row === 7) d.innerHTML += `<span class="coord f">${"abcdefgh"[f]}</span>`;
     if (col === 0) d.innerHTML += `<span class="coord r">${r + 1}</span>`;
-    d.onclick = () => onSquareClick(name, p);
+    d.addEventListener("pointerdown", (e) => onSquarePointerDown(e, name, p));
     el.appendChild(d);
   }
 
@@ -494,24 +526,139 @@ function render(lastTelemetry) {
   }
 }
 
-async function onSquareClick(name, p) {
+function findLegalMove(from, to) {
+  if (!S) return null;
+  return S.legal.find(
+    (m) => m.startsWith(from + to) && (m.length === 4 || m.endsWith("q"))
+  ) || null;
+}
+
+function clearDragVisuals() {
+  if (!drag) return;
+  if (drag.ghost) drag.ghost.remove();
+  if (drag.srcEl) drag.srcEl.classList.remove("dragging-src");
+  if (drag.hoverEl) drag.hoverEl.classList.remove("drop-hover");
+  document.body.classList.remove("is-dragging");
+}
+
+function updateGhostPos(clientX, clientY) {
+  if (!drag || !drag.ghost) return;
+  const half = drag.size / 2;
+  drag.ghost.style.transform = `translate3d(${clientX - half}px, ${clientY - half}px, 0)`;
+}
+
+function onSquarePointerDown(e, name, p) {
+  if (e.button !== undefined && e.button !== 0) return;
   if (busy || !S || S.over || S.turn !== me) return;
 
-  if (sel) {
-    const match = S.legal.find(
-      (m) => m.startsWith(sel + name) && (m.length === 4 || m.endsWith("q"))
-    );
+  // Clicking a legal destination while a piece is already selected completes click-to-move
+  if (sel && sel !== name) {
+    const match = findLegalMove(sel, name);
     if (match) {
       sel = null;
-      await makeUserMove(match);
+      makeUserMove(match);
       return;
     }
   }
 
   const isMine = p && ((p === p.toUpperCase()) === (me === "w"));
-  sel = isMine && name !== sel ? name : null;
+  if (!isMine) {
+    if (sel) {
+      sel = null;
+      render();
+    }
+    return;
+  }
+
+  e.preventDefault();
+  const wasSelected = sel === name;
+  const rect = e.currentTarget.getBoundingClientRect();
+  sel = name;
   render();
+  const srcEl = document.querySelector(`.sq[data-sq="${name}"]`);
+
+  drag = {
+    pointerId: e.pointerId,
+    from: name,
+    piece: p,
+    wasSelected,
+    startX: e.clientX,
+    startY: e.clientY,
+    size: rect.width,
+    active: false,
+    ghost: null,
+    srcEl,
+    hoverEl: null,
+  };
 }
+
+window.addEventListener("pointermove", (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const dx = e.clientX - drag.startX;
+  const dy = e.clientY - drag.startY;
+  if (!drag.active && Math.hypot(dx, dy) > 4) {
+    drag.active = true;
+    document.body.classList.add("is-dragging");
+    if (drag.srcEl) drag.srcEl.classList.add("dragging-src");
+    const ghost = document.createElement("div");
+    ghost.className = "drag-ghost";
+    ghost.style.width = drag.size + "px";
+    ghost.style.height = drag.size + "px";
+    ghost.innerHTML = SVG_PIECES[drag.piece];
+    document.body.appendChild(ghost);
+    drag.ghost = ghost;
+  }
+  if (!drag.active) return;
+
+  updateGhostPos(e.clientX, e.clientY);
+  const elUnder = document.elementFromPoint(e.clientX, e.clientY)?.closest(".sq") || null;
+  if (drag.hoverEl !== elUnder) {
+    if (drag.hoverEl) drag.hoverEl.classList.remove("drop-hover");
+    drag.hoverEl = null;
+    if (elUnder && elUnder.dataset.sq && findLegalMove(drag.from, elUnder.dataset.sq)) {
+      elUnder.classList.add("drop-hover");
+      drag.hoverEl = elUnder;
+    }
+  }
+});
+
+window.addEventListener("pointerup", (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const cur = drag;
+  clearDragVisuals();
+  drag = null;
+
+  if (!cur.active) {
+    // Treated as a click: toggle off if clicking an already-selected piece
+    if (cur.wasSelected) {
+      sel = null;
+      render();
+    }
+    return;
+  }
+
+  const dropSq = document.elementFromPoint(e.clientX, e.clientY)?.closest(".sq")?.dataset.sq || null;
+  if (dropSq && dropSq !== cur.from) {
+    const match = findLegalMove(cur.from, dropSq);
+    if (match) {
+      sel = null;
+      makeUserMove(match);
+      return;
+    }
+  }
+  // Dropped back on origin keeps it selected; dropped elsewhere clears selection
+  if (dropSq !== cur.from) {
+    sel = null;
+  }
+  render();
+});
+
+window.addEventListener("pointercancel", (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  clearDragVisuals();
+  drag = null;
+  render();
+});
 
 async function makeUserMove(uci) {
   busy = true;
