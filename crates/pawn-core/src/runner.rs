@@ -12,6 +12,7 @@ use tract_onnx::prelude::{
     tvec,
 };
 use tract_onnx::tract_core::plan::SimpleState;
+use tract_onnx::tract_hir::internal::DimLike;
 
 use crate::board::sigmoid;
 
@@ -233,18 +234,27 @@ impl TractDirectRunner {
         output_has_sigmoid: bool,
     ) -> Result<Self, RunnerError> {
         let mut cursor = Cursor::new(onnx_bytes);
-        let model = tract_onnx::onnx()
+        let opt = tract_onnx::onnx()
             .model_for_read(&mut cursor)
             .map_err(|e| RunnerError::Tract(e.to_string()))?
             .into_optimized()
-            .map_err(|e| RunnerError::Tract(e.to_string()))?
+            .map_err(|e| RunnerError::Tract(e.to_string()))?;
+        let detected_batch = fixed_batch.or_else(|| {
+            opt.input_fact(0).ok().and_then(|f| {
+                f.shape
+                    .dims()
+                    .first()
+                    .and_then(|d| d.to_usize().ok())
+            })
+        });
+        let model = opt
             .into_runnable()
             .map_err(|e| RunnerError::Tract(e.to_string()))?;
         let state = model.spawn().map_err(|e| RunnerError::Tract(e.to_string()))?;
-        let cap = fixed_batch.unwrap_or(1);
+        let cap = detected_batch.unwrap_or(1);
         Ok(Self {
             state,
-            fixed_batch,
+            fixed_batch: detected_batch,
             output_has_sigmoid,
             scratch_boards: vec![0i64; cap * 64],
             scratch_aux: vec![0i64; cap * 2],

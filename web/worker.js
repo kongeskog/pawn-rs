@@ -38,14 +38,19 @@ self.onmessage = async (ev) => {
       self.postMessage({ type: "progress", stage: "Loading WebAssembly engine..." });
       await init();
 
-      self.postMessage({ type: "progress", stage: "Downloading model (2.0 MB)..." });
-      const onnxBytes = await fetchWithProgress("./weights/pawn-1m-f16.onnx", (pct) => {
-        self.postMessage({ type: "progress", stage: `Downloading model (${pct}%)...` });
-      });
+      self.postMessage({ type: "progress", stage: "Downloading weights (1.9 MB)..." });
+      const [cfgRes, stBytes] = await Promise.all([
+        fetch("./weights/pawn-1m.json"),
+        fetchWithProgress("./weights/pawn-1m.safetensors", (pct) => {
+          self.postMessage({ type: "progress", stage: `Downloading weights (${pct}%)...` });
+        }),
+      ]);
+      if (!cfgRes.ok) throw new Error(`Failed to fetch pawn-1m.json (${cfgRes.status})`);
+      const cfgJson = await cfgRes.text();
 
-      self.postMessage({ type: "progress", stage: "Optimizing ONNX graph in tract..." });
+      self.postMessage({ type: "progress", stage: "Building & optimizing static B=1 ONNX in tract..." });
       const tOpt = performance.now();
-      pawn = new PawnWasm(onnxBytes);
+      pawn = PawnWasm.from_safetensors(cfgJson, stBytes);
       const optMs = performance.now() - tOpt;
       const totalMs = performance.now() - t0;
 

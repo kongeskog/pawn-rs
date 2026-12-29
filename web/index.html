@@ -389,8 +389,9 @@
     </div>
 
     <p class="note">
-      Runs the 1.99 MB <code>F16Storage</code> ONNX model inside a Web Worker using
-      <code>tract-onnx</code> + <code>shakmaty</code> compiled to <code>wasm32</code> with SIMD128.
+      Loads the 1.9 MB <code>pawn-1m.safetensors</code> weights inside a Web Worker, builds an
+      optimized static <code>B=1</code> ONNX graph in-memory, and runs <code>tract-onnx</code> +
+      <code>shakmaty</code> compiled to <code>wasm32</code> with SIMD128 &amp; fat LTO.
       Pawns always promote to a queen.
     </p>
   </div>

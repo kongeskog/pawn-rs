@@ -37,19 +37,19 @@ jobs:
       - name: Install wasm-opt (binaryen)
         run: sudo apt-get update && sudo apt-get install -y binaryen
 
-      - name: Build pawn-wasm (release + SIMD128)
+      - name: Build pawn-wasm (release-fat LTO + SIMD128)
         env:
           RUSTFLAGS: '--cfg getrandom_backend="wasm_js" -C target-feature=+simd128'
-        run: cargo build --release -p pawn-wasm --target wasm32-unknown-unknown
+        run: cargo build --profile release-fat -p pawn-wasm --target wasm32-unknown-unknown
 
       - name: Assemble GitHub Pages site
         run: |
           mkdir -p _site/pkg _site/weights
           cp web/index.html web/worker.js _site/
-          cp weights/pawn-1m-f16.onnx _site/weights/
+          cp weights/pawn-1m.json weights/pawn-1m.safetensors _site/weights/
           touch _site/.nojekyll
           wasm-bindgen --target web --out-dir _site/pkg \
-            target/wasm32-unknown-unknown/release/pawn_wasm.wasm
+            target/wasm32-unknown-unknown/release-fat/pawn_wasm.wasm
           wasm-opt -O3 \
             --enable-simd \
             --enable-bulk-memory \
